@@ -1,0 +1,200 @@
+{
+  "name": "Carbon Fraud Detection - Groq Only",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "carbon-fraud-analysis",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1.1,
+      "position": [-2160, 672],
+      "webhookId": "carbon-fraud-webhook"
+    },
+    {
+      "parameters": {},
+      "id": "6952458a-ad3d-454c-8a9b-4969d461cf27",
+      "name": "Start Audit (Manual)",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [-2160, 872]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Get CSV data from webhook or use inline sample\n\nlet csv = '';\n\n// Try to get from webhook body\nif ($input.item.json.body && $input.item.json.body.data) {\n  csv = $input.item.json.body.data;\n} else if ($input.item.json.data) {\n  csv = $input.item.json.data;\n} else {\n  // Fallback to inline sample data\n  csv = `region_id\tyear\tlatitude\tlongitude\tindustrial_energy_MWh\tresidential_energy_MWh\tco2_estimated_tons\tsatellite_pm25_index\tsatellite_no2_index\tcarbon_efficiency\tgreen_cover_index\tanomaly_score\n1\t2021\t-14.72183352\t-162.4441252\t1999.678924\t2753.355627\t1313.323235\t80.9356408\t111.3500634\t3.619089667\t0.4230637572\t0.4463022178\n2\t2018\t55.68940998\t123.7423654\t30619.96013\t1891.656771\t12811.73333\t10.67208562\t207.1394484\t2.537643897\t0.2595878332\t0.4506072697\n3\t2022\t-49.28525706\t-22.30413267\t14574.24699\t15330.88325\t8365.42281\t186.5397183\t213.7965066\t3.574849823\t0.8008166658\t0.6466309434\n4\t2019\t22.44231198\t-56.73775561\t43254.41091\t9968.540945\t15542.38799\t190.0798978\t289.8500607\t3.424374163\t0.663935853\t0.7708291004\n5\t2021\t-0.7423151452\t16.73148997\t14889.59631\t7186.395781\t8514.644992\t190.0848454\t141.5559571\t2.592708459\t0.1202894217\t0.7856388214`;\n}\n\nreturn [{ json: { data: csv } }];"
+      },
+      "id": "187aca12-848a-4923-aefa-f84e040f8b7d",
+      "name": "Get CSV Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-1880, 672]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse tab-delimited CSV into JSON rows\n\nconst first = $input.first();\nlet raw = first.json.data || first.json.body || first.json;\nif (typeof raw !== 'string') raw = String(raw || '');\nif (!raw.trim()) return [];\n\nconst lines = raw.split(/\\r?\\n/).filter(l => l.trim());\nif (lines.length < 2) return [];\n\nconst headers = lines[0].split('\\t').map(h => h.trim()).filter(h => h);\n\nconst items = lines.slice(1).map(line => {\n  const cols = line.split('\\t');\n  const row = {};\n  headers.forEach((h, i) => {\n    row[h] = cols[i] !== undefined ? cols[i].trim() : \"\";\n  });\n  return { json: row };\n});\n\nreturn items;"
+      },
+      "id": "9b50ebb4-1c3b-4664-9132-91b62a37cb62",
+      "name": "Parse CSV",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-1440, 672]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Batch rows for Groq API\n\nconst all = $input.all();\nconst batchSize = 10;\nconst out = [];\n\nfor (let i = 0; i < all.length; i += batchSize) {\n  const slice = all.slice(i, i + batchSize).map(x => x.json);\n  out.push({ json: { rows: slice } });\n}\n\nreturn out;"
+      },
+      "id": "6f61f82f-5644-4896-835c-45d473b2eb73",
+      "name": "Batch Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-1200, 672]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Build Groq analysis request\n\nconst rows = $json.rows || [];\n\nconst systemPrompt = `You are a carbon credit fraud detection AI analyzing satellite data and emissions records.\n\nAnalyze the provided data rows and return a JSON ARRAY with one analysis per row.\n\nFor each row, evaluate:\n- anomaly_score (higher = more suspicious)\n- carbon_efficiency vs CO2 emissions\n- satellite pollution indices (pm25, no2)\n- green_cover_index consistency\n- energy usage patterns\n\nReturn ONLY a JSON array with this structure for each row:\n{\n  \"region_id\": \"\",\n  \"year\": \"\",\n  \"risk_level\": \"low|medium|high\",\n  \"risk_score\": 0.0,\n  \"fraud_indicators\": [],\n  \"suspicious_metrics\": [],\n  \"verification_needed\": [],\n  \"summary\": \"\",\n  \"alert_message\": \"\"\n}\n\nBe strict: anomaly_score > 0.6 OR carbon_efficiency < 2.5 with high CO2 = high risk.\nReturn ONLY valid JSON array, no markdown, no explanation.`;\n\nreturn {\n  json: {\n    model: \"llama-3.3-70b-versatile\",\n    messages: [\n      { role: \"system\", content: systemPrompt },\n      { role: \"user\", content: `Analyze these carbon credit regions: ${JSON.stringify(rows)}` }\n    ]\n  }\n};"
+      },
+      "id": "845bf145-8a91-4eb7-9cb9-7d9af935d6c5",
+      "name": "Prepare Groq Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-960, 672]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_GROQ_API_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json }}",
+        "options": {}
+      },
+      "id": "32ee41c9-7aa9-4065-8959-ccf46aeaa8c3",
+      "name": "Groq Analysis",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [-720, 672]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse Groq response - returns multiple items\n\nconst items = [];\n\nfor (const item of $input.all()) {\n  let content = item.json?.choices?.[0]?.message?.content || \"\";\n  content = content.trim();\n  \n  // Strip markdown code fences\n  content = content.replace(/```json/gi, \"\").replace(/```/g, \"\").trim();\n  \n  // Find JSON array or object\n  let start = content.indexOf(\"[\");\n  let end = content.lastIndexOf(\"]\");\n  \n  if (start === -1 || end === -1) {\n    start = content.indexOf(\"{\");\n    end = content.lastIndexOf(\"}\");\n  }\n  \n  if (start === -1 || end === -1) {\n    items.push({ json: { error: \"No JSON found\", raw: content.slice(0, 500) } });\n    continue;\n  }\n  \n  const jsonStr = content.slice(start, end + 1);\n  \n  let parsed;\n  try {\n    parsed = JSON.parse(jsonStr);\n  } catch (e) {\n    items.push({ json: { error: \"Parse failed\", message: e.message, snippet: jsonStr.slice(0, 500) } });\n    continue;\n  }\n  \n  const arr = Array.isArray(parsed) ? parsed : [parsed];\n  \n  for (const obj of arr) {\n    if (obj && typeof obj === \"object\" && !Array.isArray(obj)) {\n      items.push({ json: obj });\n    } else {\n      items.push({ json: { wrapped_data: obj } });\n    }\n  }\n}\n\nreturn items.length > 0 ? items : [{ json: { error: \"No items parsed\" } }];"
+      },
+      "id": "3d6e6e0f-77b2-4afc-9938-62dec47315e2",
+      "name": "Parse Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-480, 672]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "high-risk-filter",
+              "leftValue": "={{ $json.risk_level }}",
+              "rightValue": "high",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "ce225bc2-c5b4-4ec7-a49b-0057ae2369d1",
+      "name": "Filter High Risk",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [-240, 672]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Format final fraud alert output\n\nconst data = $json;\n\nreturn {\n  json: {\n    alert_type: \"CARBON_CREDIT_FRAUD_DETECTED\",\n    region_id: data.region_id || \"unknown\",\n    year: data.year || \"unknown\",\n    risk_level: data.risk_level || \"high\",\n    risk_score: data.risk_score || 0,\n    fraud_indicators: data.fraud_indicators || [],\n    suspicious_metrics: data.suspicious_metrics || [],\n    verification_steps: data.verification_needed || [],\n    summary: data.summary || \"High-risk carbon credit anomaly detected\",\n    alert_message: data.alert_message || \"Immediate verification required\",\n    timestamp: new Date().toISOString()\n  }\n};"
+      },
+      "id": "final-output",
+      "name": "Format Alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [0, 592]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "id": "webhook-response",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [240, 592]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook": {
+      "main": [[{ "node": "Get CSV Data", "type": "main", "index": 0 }]]
+    },
+    "Start Audit (Manual)": {
+      "main": [[{ "node": "Get CSV Data", "type": "main", "index": 0 }]]
+    },
+    "Get CSV Data": {
+      "main": [[{ "node": "Parse CSV", "type": "main", "index": 0 }]]
+    },
+    "Parse CSV": {
+      "main": [[{ "node": "Batch Rows", "type": "main", "index": 0 }]]
+    },
+    "Batch Rows": {
+      "main": [[{ "node": "Prepare Groq Request", "type": "main", "index": 0 }]]
+    },
+    "Prepare Groq Request": {
+      "main": [[{ "node": "Groq Analysis", "type": "main", "index": 0 }]]
+    },
+    "Groq Analysis": {
+      "main": [[{ "node": "Parse Response", "type": "main", "index": 0 }]]
+    },
+    "Parse Response": {
+      "main": [[{ "node": "Filter High Risk", "type": "main", "index": 0 }]]
+    },
+    "Filter High Risk": {
+      "main": [[{ "node": "Format Alert", "type": "main", "index": 0 }]]
+    },
+    "Format Alert": {
+      "main": [[{ "node": "Respond to Webhook", "type": "main", "index": 0 }]]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "groq-only-version",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "id": "6MRNaj8EJrePMkHD",
+  "tags": []
+}
